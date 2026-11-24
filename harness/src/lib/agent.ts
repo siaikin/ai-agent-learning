@@ -18,6 +18,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { startActiveObservation, startObservation } from "@langfuse/tracing";
 
+import { isPromptTooLong, type CompactEvent, type Compactor } from "./compact.js";
 import type { HookRegistry } from "./hooks.js";
 import { validateInput, type Toolset } from "./tools.js";
 
@@ -32,6 +33,21 @@ export interface AgentOptions {
   log?: (line: string) => void;
   /** 最多调用模型多少次，超过就停下（s06 的子 agent 用它防止停不下来）。不设置表示不限制 */
   maxTurns?: number;
+  /** 上下文压缩器（s08）。不传就不压缩 */
+  compactor?: Compactor;
+}
+
+/** 把一次压缩打印出来，并记成 Langfuse event */
+function reportCompaction(events: CompactEvent[], log: (line: string) => void) {
+  for (const e of events) {
+    const saved = e.charsBefore - e.charsAfter;
+    log(`\x1b[36m[compact ${e.layer}]\x1b[0m ${e.detail} \x1b[2m(${e.charsBefore} → ${e.charsAfter} chars, -${saved})\x1b[0m`);
+    startObservation(
+      `compact:${e.layer}`,
+      { input: { charsBefore: e.charsBefore }, output: { charsAfter: e.charsAfter, detail: e.detail }, ...(e.layer === "breaker" ? { level: "ERROR" as const } : {}) },
+      { asType: "event" },
+    );
+  }
 }
 
 const textOf = (content: Anthropic.ContentBlock[]) =>
@@ -134,7 +150,19 @@ export async function runAgentLoop(messages: Anthropic.MessageParam[], opts: Age
       return `[stopped after ${opts.maxTurns} turns without finishing] ${text}`.trim();
     }
     turns++;
-    const response = await callModel(messages, opts);
+    // s08：调用模型之前先压缩上下文（便宜的先跑，贵的后跑）
+    if (opts.compactor) reportCompaction(await opts.compactor.prepare(messages), log);
+    let response: Anthropic.Message;
+    try {
+      response = await callModel(messages, opts);
+    } catch (err) {
+      // API 报“上下文太长”：应急压缩一次再重试；还是失败就抛出去（完整的错误恢复在 s11）
+      if (!opts.compactor || !isPromptTooLong(err)) throw err;
+      const e = await opts.compactor.reactive(messages);
+      if (e) reportCompaction([e], log);
+      if (!e || e.layer !== "reactive") throw err;
+      response = await callModel(messages, opts);
+    }
     // 把完整的内容块数组（不只是文字）追加进历史
     messages.push({ role: "assistant", content: response.content });
 
