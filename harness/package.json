@@ -14,6 +14,7 @@
     "s06": "tsx src/s06-subagent.ts",
     "s07": "tsx src/s07-skills.ts",
     "s08": "tsx src/s08-compact.ts",
+    "s09": "tsx src/s09-memory.ts",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },

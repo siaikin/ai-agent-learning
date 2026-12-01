@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 
+import { createMessage } from "./llm.js";
 import { WORKDIR, defineTool } from "./tools.js";
 
 type Msg = Anthropic.MessageParam;
@@ -260,12 +261,11 @@ Reminder: text only, no tool calls.`;
 /** 用同一个模型写摘要的 summarize 实现 */
 export function llmSummarizer(client: Anthropic, model: string, maxTokens = 4000) {
   return async (transcript: string) => {
-    const res = await client.messages.create({
-      model,
-      max_tokens: maxTokens,
-      system: SUMMARY_SYSTEM,
-      messages: [{ role: "user", content: `Summarize this conversation:\n\n${transcript}` }],
-    });
+    const res = await createMessage(
+      client,
+      { model, max_tokens: maxTokens, system: SUMMARY_SYSTEM, messages: [{ role: "user", content: `Summarize this conversation:\n\n${transcript}` }] },
+      "compact.summary",
+    );
     const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
     if (!text) throw new Error("empty summary");
     return text;

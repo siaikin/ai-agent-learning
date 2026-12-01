@@ -18,6 +18,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { startActiveObservation, startObservation } from "@langfuse/tracing";
 
+import { createMessage } from "./llm.js";
 import { isPromptTooLong, type CompactEvent, type Compactor } from "./compact.js";
 import type { HookRegistry } from "./hooks.js";
 import { validateInput, type Toolset } from "./tools.js";
@@ -53,36 +54,10 @@ function reportCompaction(events: CompactEvent[], log: (line: string) => void) {
 const textOf = (content: Anthropic.ContentBlock[]) =>
   content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
 
-/** 调用一次模型，并把这次调用记成 Langfuse generation */
+/** 主循环的一次模型调用 */
 function callModel(messages: Anthropic.MessageParam[], opts: AgentOptions) {
   const { client, model, system, maxTokens, toolset } = opts;
-  return startActiveObservation(
-    "anthropic.messages.create",
-    async (generation) => {
-      // 请求参数只构造一次：发给 API 的和记到 Langfuse 的是同一个对象，
-      // 所以 Langfuse 里看到的 input 就是真实请求体（顶层 system、messages、tools 完整 schema）
-      const params: Anthropic.MessageCreateParamsNonStreaming = { model, max_tokens: maxTokens, system, messages, tools: toolset.schemas };
-      generation.update({ model, input: structuredClone(params), modelParameters: { max_tokens: maxTokens } });
-      const response = await client.messages.create(params);
-      const u = response.usage;
-      generation.update({
-        // 输出同样是 API 返回的原样 Message 对象
-        output: response,
-        usageDetails: {
-          input: u.input_tokens,
-          output: u.output_tokens,
-          ...(u.cache_read_input_tokens ? { cache_read_input_tokens: u.cache_read_input_tokens } : {}),
-          ...(u.cache_creation_input_tokens ? { cache_creation_input_tokens: u.cache_creation_input_tokens } : {}),
-        },
-        metadata: { stop_reason: response.stop_reason, message_id: response.id },
-        ...(response.stop_reason === "max_tokens" || response.stop_reason === "refusal"
-          ? { level: "WARNING" as const, statusMessage: `stop_reason: ${response.stop_reason}` }
-          : {}),
-      });
-      return response;
-    },
-    { asType: "generation" },
-  );
+  return createMessage(client, { model, max_tokens: maxTokens, system, messages, tools: toolset.schemas });
 }
 
 /** 执行一个 tool_use 块：检查参数 → PreToolUse → 执行 → PostToolUse，并记成 Langfuse tool observation */
